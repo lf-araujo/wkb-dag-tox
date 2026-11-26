@@ -1,0 +1,182 @@
+#+TITLE: wkb-dag-tox: the DAG over Tox, with no server
+#+AUTHOR: Luis F. Araujo
+#+DATE: 2026-11-26
+
+* Status
+Draft for review; nothing is implemented. License: GPL-3.0-or-later, since
+the package links c-toxcore in-process through nim-tuntox, as wkb-collab
+does. Cartouche binaries that include it become GPL-3 as well; their source
+stays MIT.
+
+* The problem
+Cartouche currently depends on an archive server. The archive delivers
+co-author rounds, stores the Word files and preprint pages, and puts the
+ledger's records in order with its own clock. A downloaded Cartouche has no
+archive configured and cannot send a round. The aim is a network made only
+of the researchers' own Cartouches, which stay on in the tray, with no
+server of ours anywhere in it.
+
+The engine's design (=wkb-dag-ledger/docs/design.org=, "Transport: the DAG
+and the archive peers, no Tox") ruled Tox out for three reasons. Two of them
+no longer hold: Cartouche is always on, so both ends of a link meet, and
+wkb-collab now links nim-tuntox in-process, so toxcore builds on Linux,
+macOS and Windows. The third still holds: a Tox link shows each side's IP
+address to the other. It shapes how anonymous reviews travel (see
+Anonymous reviews).
+
+* What other DAG ledgers do
+We looked at the main DAG designs before choosing ours. Those that put all
+records in one global order rely on a set of nodes that are always online.
+Obyte orders its DAG along a main chain drawn towards units posted by 12
+Order Providers (formerly witnesses), now elected on-chain; of two
+conflicting spends, the earlier on the main chain wins and the later one is
+kept but ignored. Nano gives every account its own chain, written only by
+its owner, and resolves conflicts by votes of elected representatives.
+Hashgraph computes consensus from the history of who gossiped with whom,
+among a closed set of council nodes. IOTA, Avalanche and Fantom use staked
+validators. The systems that need no servers at all, Secure Scuttlebutt and
+Holochain, manage it by not having a global order: each identity writes its
+own append-only feed, and peers replicate the feeds they care about by
+gossip.
+
+Our ledger needs very little global order. Most records come from one
+person and cannot conflict with anyone else's: sign-offs, consents,
+declarations, endorsements, preprints. Only three things depend on order:
+spending coins, the starting balance paid once per ORCID iD, and the
+reviewer draw. The design below therefore takes per-identity feeds from
+Scuttlebutt, owner-only coin movements from Nano, and witness checkpoints
+from Obyte, and runs them over Tox between always-on Cartouches.
+
+* Feeds
+Every key writes its own feed: a chain of signed records, each carrying
+its sequence number, the hash of the previous record, the author's clock
+(=at=), and the record itself as it is today (a sign-off, a declaration, a
+preprint, and so on). A record also cites, by hash, the records of other
+feeds it depends on; a sign-off cites the paper record, a review the
+registration. The feeds and these citations together form the DAG.
+
+Peers replicate feeds by asking each other for "feed X after record n", as
+Scuttlebutt does. Because a feed only grows and every record is signed,
+a peer can take a feed from anyone, not only from its author, and check
+it. Two records with the same sequence number in one feed are a fork; any
+peer that sees both can post them as a proof, and the key is frozen from
+the first forked record on, as if revoked. Keys are tied to ORCID iDs, so
+a fork costs its author their standing, and a dishonest peer gains nothing
+by trying.
+
+* Coins
+Coins leave a balance only through records in the spender's own feed (a
+fee, a transfer), and arrive by the receiver acknowledging them in theirs,
+as in Nano's block lattice. Spending the same coins twice therefore means
+writing two records with the same sequence number, which is a fork and is
+caught as above. No consensus is needed to stop double spending; it is
+enough that the feeds spread.
+
+* Witness checkpoints
+Order still matters in three places, and there the design follows Obyte. A
+few witnesses (three founders at the start; later members of the treasury
+council, elected on the ledger as Obyte now elects its Order Providers)
+each write, in their own feed, a checkpoint every few minutes when
+something new has arrived. Few witnesses are enough here: they only order
+and date records, they cannot forge or alter anyone's feed, and a witness
+who lies about what it holds is contradicted by the feeds themselves. A
+checkpoint lists the latest record the witness holds from every feed, the
+loose records it holds (anonymous reviews, below), and a Merkle root of the
+ledger state that follows from them.
+
+A record is final once a simple majority of the witnesses (two of three)
+have included it in a checkpoint; the earliest such checkpoint gives its order and its public
+date. This is what "pressed in the DAG" means. Order-dependent effects
+follow the final order: the starting balance of an ORCID iD goes to the
+first claim to become final, the reviewer draw uses the height of a final
+checkpoint, and a preprint's date is the date it became final. Witnesses
+are ordinary Cartouches; when they are offline, records still spread and
+only finality waits.
+
+* What each Cartouche keeps
+The ledger will grow large, so no Cartouche has to hold all of it. Each
+keeps:
+- its own feed, and the feeds of its co-authors and of the papers it has
+  signed off or reviewed;
+- the records of the papers its =.bib= files cite, and of papers it is a
+  reviewer candidate for;
+- the witnesses' checkpoints, which are small, and the latest state root;
+- a share of everything else, for redundancy: the feeds whose key hash falls
+  in its slice of the hash space. Every Cartouche holds a slice; there is no
+  opting out, so the more researchers join, the more copies of each feed
+  exist (as in Holochain's neighbourhoods).
+Anything else it needs, such as who cites a paper or the reviewer pool, it
+asks its peers for, and checks the answer with a Merkle proof against the
+state root in a final checkpoint. Records outside what it keeps can be
+dropped after use. Word files and pages are kept by every peer that holds
+them for as long as it can, within the disk space its user allows, the
+oldest dropped first; the paper's own authors keep theirs permanently. Witnesses, and anyone who
+chooses to, keep everything, which is what an archive is today.
+
+* Peers and discovery
+Each Cartouche has a Tox ID, published in its declaration record and on its
+ORCID record (keyword =wkb-tox:<id>=, next to =wkb-dag:<key>=), so a
+co-author's Tox ID is found from their ORCID iD, as their key is now. A
+Cartouche keeps Tox friend links with its co-authors, with the peers that
+hold its slice of the hash space, with a few random declared peers for
+gossip, and with the witnesses. Friend requests from Tox IDs declared on
+the ledger are accepted automatically and all others ignored. A new
+Cartouche starts from the witnesses' Tox IDs, which ship with the release;
+after its first sync the ledger itself lists the peers.
+
+* Co-author rounds
+Nothing changes for the user. The sealed message that the archive mailbox
+used to hold goes over the Tox friend link to each co-author, is retried
+until delivered, and is acknowledged. Drafts never enter the ledger. Word
+files travel as Tox file transfers, in the 8 MB chunks =wkbfiles.nim=
+already uses.
+
+* Preprints
+The preprint record, with its sign-offs and consents, is written to the
+first author's feed and becomes final at a checkpoint, which dates it. The
+page Cartouche renders carries the record's hash and the checkpoint in its
+certificate, so anyone with Cartouche can check a copy of the page against
+the DAG. The author uploads the page and the Word file to Zenodo, or
+anywhere else, by hand for permanence.
+
+* Anonymous reviews
+A ring-signed review cannot go in the reviewer's own feed, since the feed
+would name them. Reviews are loose records, outside any feed. They are
+passed on by gossip after a random delay, never sent straight to the
+paper's authors, and every peer forwards records it did not write in the
+same way as its own, so a neighbour cannot tell where a review started.
+Witness checkpoints include loose records by hash, which makes them final
+and ordered. Tox can also run through its TCP relays only, which hides a
+peer's IP address from the others; reviewers can turn this on. This is
+weaker than a mix network and has to be reviewed before peer review is
+switched on in releases, where it stays greyed out until the inaugural
+paper.
+
+* Package layout
+=wkb-dag-ledger= gains feeds (sequence, previous hash, =at=, citations),
+fork proofs, coin movements by feed, checkpoints and finality, the
+deterministic order of final records, and Merkle proofs against a state
+root. None of this needs Tox, so it can be tested with several peers in
+memory. =wkb-dag-tox= is the peer: Tox friends, discovery through ORCID,
+feed replication, loose-record gossip, file transfer, the outgoing queue
+and the slice of the hash space each peer keeps. Cartouche replaces its
+archive client calls (=postRecord=, =sendMessage=, =storeFile=,
+=fetchFile=, =candidacies=, =reviewsOf=) with the peer's.
+
+* Phases
+1. Feeds, fork proofs, checkpoints and finality in =wkb-dag-ledger=, tested
+   with several in-memory peers.
+2. Trimming: slices of the hash space, Merkle proofs against checkpoint
+   roots, fetching on demand.
+3. The Tox peer: friends, discovery by ORCID, replication, files; two and
+   then several Cartouches on one machine.
+4. Co-author rounds and preprints over the peer. Cartouche no longer needs
+   an archive, and the first release goes to GitHub.
+5. Peer review over the peer, after the anonymity review.
+
+* Decisions
+Taken on 2026-11-26. Three witnesses at the start, and a record is final
+when two of them have included it. Every Cartouche holds a slice of the
+hash space. Peers keep Word files and pages for as long as they can, within
+the space their user allows. The network starts fresh: the archive logs so
+far hold only tests, so nothing is migrated.

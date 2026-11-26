@@ -1,0 +1,8 @@
+#+TITLE: wkb-dag-tox
+
+The DAG of wkb-dag-ledger over Tox, with no server: every researcher's
+Cartouche is a peer. Per-key feeds replicated by gossip, coins that move
+only in the spender's feed, and witness checkpoints that order and date
+records. Work in progress; the design is in =docs/design.org=.
+
+License: GPL-3.0-or-later (it links c-toxcore through nim-tuntox).
