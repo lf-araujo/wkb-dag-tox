@@ -199,14 +199,17 @@ hash space. Peers keep Word files and pages for as long as they can, within
 the space their user allows. The network starts fresh: the archive logs so
 far hold only tests, so nothing is migrated.
 
-* Open question: checks against ORCID
+* Checks against ORCID
 The archive checks two things against ORCID before it takes a record: that
 a key claiming its starting balance belongs to an ORCID record listing a
 published work, and that each author of a preprint has their key on their
 ORCID record. Without an archive, every peer would have to make these checks
 itself, but ORCID records change, so two peers checking at different times
 could disagree, and the ledger would no longer be the same everywhere.
-Proposed: the witnesses make these checks when they first meet such a
-record, and write the result in their own feed as an attestation; the
-record counts once a majority of witnesses have attested it. Every peer
-then decides from the attestations, which do not change.
+Decided (2026-11-26): the witnesses make these checks when they first meet
+such a record, and write the result in their own feed as an attestation;
+the record takes effect once a majority of witnesses have attested it, and
+is refused if a majority find it fails. Every peer then decides from the
+attestations, which do not change. The archive's other outside lookup, the
+reference data it fetches from Crossref for a new paper, will be handled the
+same way: witnesses write the imported records in their feeds.
