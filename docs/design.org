@@ -93,6 +93,24 @@ checkpoint, and a preprint's date is the date it became final. Witnesses
 are ordinary Cartouches; when they are offline, records still spread and
 only finality waits.
 
+* The order of final records
+Every peer must put the final records in the same order, and a record that
+arrives late must not move records that are already final, or the ledger
+state built from them could change after the fact. Sorting final records by
+their authors' clocks does not achieve this: an entry written by someone who
+was offline, or who set their clock back, would sort before records already
+in place.
+
+The order is therefore fixed by the checkpoints. Each witness's checkpoint
+cites the latest checkpoints of the other witnesses it holds, so the
+witnesses' checkpoints form a small chain of their own, which every peer
+orders alike. A record takes its place at the checkpoint that makes it final,
+that is the first checkpoint in whose history a majority of witnesses cover
+it; records made final by the same checkpoint are ordered among themselves
+by their citations, then clock, then hash. A record that arrives late can only
+be covered by checkpoints written after it arrived, so it always lands after
+everything already final, and nothing already final moves.
+
 * What each Cartouche keeps
 The ledger will grow large, so no Cartouche has to hold all of it. Each
 keeps:
