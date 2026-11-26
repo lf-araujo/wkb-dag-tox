@@ -87,8 +87,26 @@ while epochTime() - t0 < 5:
   sleep 10
 check "a request whose hello does not verify is ignored", pb.friendKeys.len == 2
 
+# a valid hello from a key the peer does not accept (say, not declared)
+let mallory = newIdentity("0000-0003-1415-9269")
+let pm = newDagPeer(dir / "mallory", mallory)
+for p in all: pm.bootstrapFrom(p)
+pb.acceptKey = proc(k: string): bool = k != mallory.keyId
+pm.addFriend(pb.toxId)
+let t1 = epochTime()
+while epochTime() - t1 < 8:
+  pm.poll()
+  for p in all: p.poll()
+  sleep 10
+check "a key the peer does not accept is turned away", mallory.keyId notin pb.friendKeys
+
 for p in all: p.save()
 check "the Tox identity is kept", fileExists(dir / "ana" / "tox.save")
+let again = newDagPeer(dir / "wit", wit)
+check "a restarted peer reads its feeds back, checked again",
+  again.ledger.head(ana.keyId) == pw.ledger.head(ana.keyId) and again.ledger.loose.hasKey(rh) and
+  again.ledger.forks.hasKey(ben.keyId)
+check "and keeps its Tox ID", again.toxId == pw.toxId
 removeDir(dir)
 
 if fails > 0:

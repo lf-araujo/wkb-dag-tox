@@ -19,12 +19,20 @@
 ##   fork     {a, b}               -- a fork proof
 ##   direct   {to, payload}        -- for one key only (co-author rounds,
 ##                                    already sealed to it)
+##   want     {hash}               -- a file by content hash; a friend without
+##                                    it asks its other friends, keeps a copy
+##                                    and passes it on
+##   piece    {hash, index, count, data}  -- part of a file (base64)
+##
+## The peer keeps its Tox identity, feeds, loose records and fork proofs in
+## its state directory (`save`; read back and checked again on start), and
+## files in `blobs/`.
 ## Every `syncEvery` seconds a peer sends its heads to each friend, so
 ## anything missed is fetched again.
 
-import std/[json, os, random, sets, strutils, tables, times]
+import std/[base64, json, os, random, sets, strutils, tables, times]
 import tuntox/[tox, bootstrap]
-import wkbidentity, wkbfeeds
+import wkbidentity, wkbrecords, wkbfeeds
 
 const
   packetKind = 170'u8          ## our custom lossless packet id (160..191)
@@ -34,6 +42,7 @@ const
   syncEvery* = 30.0            ## seconds between rounds of heads to every friend
   looseDelayMin = 0.5          ## seconds before a loose record goes on ...
   looseDelayMax = 6.0          ## ... at random in this range
+  pieceSize = 48 * 1024        ## bytes of a file per `piece` message
 
 type
   Friend = object
@@ -59,6 +68,15 @@ type
     delayed: seq[tuple[due: float; friend: uint32; msg: JsonNode]]
     onDirect*: proc(fromKey: string; payload: JsonNode) {.closure.}
       ## a direct message for us arrived
+    acceptKey*: proc(keyId: string): bool {.closure.}
+      ## whether to take a friend with this ledger key (nil: anyone whose
+      ## hello verifies); e.g. "is it declared on the ledger?"
+    onBlob*: proc(hash: string) {.closure.}
+      ## a file we wanted has arrived (in `blobPath`)
+    wanted: HashSet[string]                       ## files we are fetching
+    wantedBy: Table[string, HashSet[uint32]]      ## ... and for which friends
+    pieces: Table[string, Table[int, string]]     ## parts received so far
+    lastWant: float
 
 proc helloText(toxKey: string): string = "wkb-dag-tox hello\ntox " & toxKey.toUpperAscii
 
@@ -129,6 +147,18 @@ proc scheduleLoose(dp: DagPeer; hash: string; skip = high(uint32)) =
     dp.delayed.add (epochTime() + rand(looseDelayMin .. looseDelayMax), n,
                     %*{"t": "loose", "records": [record]})
 
+# -- files ----------------------------------------------------------------------------------
+
+proc blobPath*(dp: DagPeer; hash: string): string = dp.stateDir / "blobs" / hash
+
+proc sendBlob(dp: DagPeer; n: uint32; hash: string) =
+  let data = readFile(dp.blobPath(hash))
+  let count = max(1, (data.len + pieceSize - 1) div pieceSize)
+  for i in 0 ..< count:
+    let part = data[i * pieceSize ..< min(data.len, (i + 1) * pieceSize)]
+    dp.send(n, %*{"t": "piece", "hash": hash, "index": i, "count": count,
+                  "data": encode(part)})
+
 # -- handling messages ------------------------------------------------------------------------
 
 proc handle(dp: DagPeer; n: uint32; msg: JsonNode) =
@@ -137,6 +167,11 @@ proc handle(dp: DagPeer; n: uint32; msg: JsonNode) =
   of "hello":
     let key = msg{"key"}.getStr
     if verify(key, helloText(dp.friends[n].toxKey), msg{"sig"}.getStr):
+      if not dp.acceptKey.isNil and not dp.acceptKey(key):
+        try: dp.tox.friendDelete(n)
+        except ToxError: discard
+        dp.friends.del n
+        return
       dp.friends[n].keyId = key
   of "heads":
     var theirs: Table[string, int]
@@ -183,6 +218,35 @@ proc handle(dp: DagPeer; n: uint32; msg: JsonNode) =
   of "direct":
     if msg{"to"}.getStr == dp.id.keyId and not dp.onDirect.isNil:
       dp.onDirect(dp.friends[n].keyId, msg{"payload"})
+  of "want":
+    let h = msg{"hash"}.getStr
+    if h.len != 64 or not h.allCharsInSet(HexDigits): return
+    if fileExists(dp.blobPath(h)): dp.sendBlob(n, h)
+    else:
+      dp.wantedBy.mgetOrPut(h, initHashSet[uint32]()).incl n
+      if h notin dp.wanted:                          # fetch it for them, keep a copy
+        dp.wanted.incl h
+        for m, f in dp.friends:
+          if m != n and f.connected: dp.send(m, %*{"t": "want", "hash": h})
+  of "piece":
+    let h = msg{"hash"}.getStr
+    if h notin dp.wanted: return
+    let count = msg{"count"}.getInt
+    var got = dp.pieces.getOrDefault(h)
+    try: got[msg{"index"}.getInt] = decode(msg{"data"}.getStr)
+    except ValueError: return
+    dp.pieces[h] = got
+    if got.len < count: return
+    var data = ""
+    for i in 0 ..< count: data.add got.getOrDefault(i)
+    dp.pieces.del h
+    if blake2b256(data) != h: return                 # wrong or damaged: ask again later
+    createDir(dp.stateDir / "blobs")
+    writeFile(dp.blobPath(h), data)
+    dp.wanted.excl h
+    for m in dp.wantedBy.getOrDefault(h): dp.sendBlob(m, h)
+    dp.wantedBy.del h
+    if not dp.onBlob.isNil: dp.onBlob(h)
   else: discard
 
 proc receive(dp: DagPeer; n: uint32; data: seq[byte]) =
@@ -207,6 +271,8 @@ proc receive(dp: DagPeer; n: uint32; data: seq[byte]) =
 
 # -- the peer -------------------------------------------------------------------------------
 
+proc load(dp: DagPeer)
+
 proc newDagPeer*(stateDir: string; id: Identity): DagPeer =
   ## A peer with the Tox identity kept in `stateDir` (made on first use).
   createDir(stateDir)
@@ -221,7 +287,8 @@ proc newDagPeer*(stateDir: string; id: Identity): DagPeer =
     {.cast(gcsafe).}:
       let parts = message.split(' ')
       if parts.len == 3 and parts[0] == "wkb-dag-tox/1" and
-         verify(parts[1], helloText(pk), parts[2]):
+         verify(parts[1], helloText(pk), parts[2]) and
+         (dp.acceptKey.isNil or dp.acceptKey(parts[1])):
         try:
           let n = dp.tox.friendAddNoRequest(pk)
           dp.friends[n] = Friend(toxKey: pk.toUpperAscii, keyId: parts[1])
@@ -236,14 +303,39 @@ proc newDagPeer*(stateDir: string; id: Identity): DagPeer =
         dp.sendHeads(n)
   dp.tox.onLosslessPacket = proc(n: uint32; data: seq[byte]) {.gcsafe.} =
     {.cast(gcsafe).}: dp.receive(n, data)
+  dp.load()
   dp
 
 proc save*(dp: DagPeer) =
-  ## Keep the Tox identity (and its friends) for the next start.
+  ## Keep the Tox identity (and its friends), the feeds, loose records and
+  ## fork proofs for the next start.
   let d = dp.tox.savedata
   var s = newString(d.len)
   if d.len > 0: copyMem(addr s[0], unsafeAddr d[0], d.len)
   writeFile(dp.stateDir / "tox.save", s)
+  var feeds, loose, forks = ""
+  for _, f in dp.ledger.feeds:
+    for e in f: feeds.add $e.toJson & "\n"
+  for _, r in dp.ledger.loose: loose.add $r & "\n"
+  for _, f in dp.ledger.forks: forks.add $f.toJson & "\n"
+  writeFile(dp.stateDir / "feeds.jsonl", feeds)
+  writeFile(dp.stateDir / "loose.jsonl", loose)
+  writeFile(dp.stateDir / "forks.jsonl", forks)
+
+proc load(dp: DagPeer) =
+  ## What `save` kept, checked again as if it came from a peer.
+  for (name, kind) in [("forks.jsonl", 0), ("feeds.jsonl", 1), ("loose.jsonl", 2)]:
+    let path = dp.stateDir / name
+    if not fileExists(path): continue
+    for line in lines(path):
+      if line.len == 0: continue
+      try:
+        let j = parseJson(line)
+        case kind
+        of 0: discard dp.ledger.addFork(j.forkOf)
+        of 1: discard dp.ledger.add(j.entryOf)
+        else: discard dp.ledger.addLoose(j)
+      except JsonParsingError, KeyError, ValueError: discard
 
 proc bootstrapPublic*(dp: DagPeer) =
   ## Join the Tox network through its public bootstrap nodes.
@@ -280,10 +372,32 @@ proc sendDirect*(dp: DagPeer; keyId: string; payload: JsonNode): bool =
       dp.send(n, %*{"t": "direct", "to": keyId, "payload": payload})
       return true
 
+proc putBlob*(dp: DagPeer; data: string): string =
+  ## Keep a file to offer to peers; returns its address (content hash).
+  result = blake2b256(data)
+  createDir(dp.stateDir / "blobs")
+  writeFile(dp.blobPath(result), data)
+
+proc wantBlob*(dp: DagPeer; hash: string) =
+  ## Fetch a file by its address from our friends (and theirs); `onBlob`
+  ## says when it is here. Asked again every `syncEvery` until it comes.
+  if fileExists(dp.blobPath(hash)):
+    if not dp.onBlob.isNil: dp.onBlob(hash)
+    return
+  dp.wanted.incl hash
+  for n, f in dp.friends:
+    if f.connected: dp.send(n, %*{"t": "want", "hash": hash})
+
 proc poll*(dp: DagPeer) =
-  ## One step: Tox, delayed loose records, periodic heads, queued packets.
+  ## One step: Tox, delayed loose records, periodic heads and wants, queued
+  ## packets.
   dp.tox.iterate()
   let now = epochTime()
+  if dp.wanted.len > 0 and now - dp.lastWant > syncEvery:
+    dp.lastWant = now
+    for h in dp.wanted:
+      for n, f in dp.friends:
+        if f.connected: dp.send(n, %*{"t": "want", "hash": h})
   var keep: typeof(dp.delayed)
   for d in dp.delayed:
     if d.due <= now and dp.friends.hasKey(d.friend) and dp.friends[d.friend].connected:
