@@ -198,3 +198,15 @@ when two of them have included it. Every Cartouche holds a slice of the
 hash space. Peers keep Word files and pages for as long as they can, within
 the space their user allows. The network starts fresh: the archive logs so
 far hold only tests, so nothing is migrated.
+
+* Open question: checks against ORCID
+The archive checks two things against ORCID before it takes a record: that
+a key claiming its starting balance belongs to an ORCID record listing a
+published work, and that each author of a preprint has their key on their
+ORCID record. Without an archive, every peer would have to make these checks
+itself, but ORCID records change, so two peers checking at different times
+could disagree, and the ledger would no longer be the same everywhere.
+Proposed: the witnesses make these checks when they first meet such a
+record, and write the result in their own feed as an attestation; the
+record counts once a majority of witnesses have attested it. Every peer
+then decides from the attestations, which do not change.
