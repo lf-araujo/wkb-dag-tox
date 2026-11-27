@@ -3,7 +3,8 @@
 ##
 ##   newnetwork --out=DIR --orcid=WITNESS-ORCID --founders=KEY|IDENTITY.json,...
 ##              [--witnesses=3] [--quorum=2] [--supply=COINS-PER-FOUNDER]
-##              [--draw=K/MIN] [--wkbnode=PATH]
+##              [--draw=K/MIN] [--funders=KEY|IDENTITY.json,...] [--allocation=COINS]
+##              [--wkbnode=PATH]
 ##
 ## Writes DIR/network.json and, for each witness, DIR/wN.witness: the
 ## witness in one file (its key, Tox identity and the network) for the
@@ -15,7 +16,8 @@
 ## user unit. Copy wN/ to the machine that will run it, with wkbnode, and
 ## `systemctl --user enable --now ./wkbnode-witness.service` there (or run
 ## run.sh). The witnesses' keys are declared under `--orcid` (whoever runs
-## them vouches for them); founders hold the genesis stake. Records become
+## them vouches for them); founders hold the genesis stake; funders control
+## the treasury (preprint fees; `--allocation` coins to start). Records become
 ## final while `--quorum` of the witnesses are online.
 
 import std/[base64, json, os, osproc, parseopt, strutils]
@@ -23,7 +25,8 @@ import wkbdag, wkbrecords, wkbidentity
 
 proc main() =
   var outDir, orcid, wkbnode = ""
-  var founders: seq[string]
+  var founders, funders: seq[string]
+  var allocation = 0
   var witnesses = 3
   var quorum = 2
   var supply = 100
@@ -37,6 +40,12 @@ proc main() =
         let f = f.strip
         if f.len == 0: continue
         founders.add(if fileExists(f): loadIdentity(f).keyId else: f)
+    of "funders":
+      for f in val.split(','):
+        let f = f.strip
+        if f.len == 0: continue
+        funders.add(if fileExists(f): loadIdentity(f).keyId else: f)
+    of "allocation": allocation = parseInt(val)
     of "witnesses": witnesses = parseInt(val)
     of "quorum": quorum = parseInt(val)
     of "supply": supply = parseInt(val)
@@ -50,7 +59,7 @@ proc main() =
     quit "newnetwork --out=DIR --orcid=WITNESS-ORCID --founders=KEY|IDENTITY.json,..."
   if quorum * 2 <= witnesses: quit "the quorum must be a majority of the witnesses"
   if fileExists(outDir / "network.json"): quit outDir / "network.json" & " exists: not replacing a network"
-  for f in founders:
+  for f in founders & funders:
     if not f.startsWith("ed25519:"): quit "not a key: " & f
   if wkbnode.len == 0: wkbnode = getAppDir() / "wkbnode"
   if not fileExists(wkbnode): wkbnode = findExe("wkbnode")
@@ -76,7 +85,7 @@ proc main() =
       "[Unit]\nDescription=wkb DAG witness " & $i & "\nAfter=network-online.target\n\n" &
       "[Service]\nWorkingDirectory=%h/wkb-witness-w" & $i & "\nExecStart=%h/wkb-witness-w" & $i &
       "/run.sh\nRestart=always\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n")
-  var g = newLedger(supply * founders.len, founders)
+  var g = newLedger(supply * founders.len, founders, funders, allocation)
   g.requireSignatures = true
   g.byRule = true                      # reviewers are drawn, never chosen
   if drawSize > 0:
@@ -93,7 +102,7 @@ proc main() =
                          "tox": encode(readFile(dir / "node" / "tox.save")), "network": network}))
     setFilePermissions(file, {fpUserRead, fpUserWrite})
   echo "network: ", outDir / "network.json", " (", witnesses, " witnesses, quorum ", quorum,
-       ", ", founders.len, " founder(s))"
+       ", ", founders.len, " founder(s), ", funders.len, " funder(s))"
   echo "on each machine, Cartouche > Witness for the network... > choose wN.witness"
   echo "(or, with no Cartouche there, wN/ goes to ~/wkb-witness-wN with wkbnode beside run.sh)"
 
