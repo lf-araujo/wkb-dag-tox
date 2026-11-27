@@ -3,10 +3,12 @@
 #+DATE: 2026-11-26
 
 * Status
-Draft for review; nothing is implemented. License: GPL-3.0-or-later, since
-the package links c-toxcore in-process through nim-tuntox, as wkb-collab
-does. Cartouche binaries that include it become GPL-3 as well; their source
-stays MIT.
+Phases 1 to 3 are implemented, and phase 4 in part: Cartouche runs its own
+node (=wkbnode=) and the whole co-author, preprint and review flow passes
+over nine nodes on one machine. Drawn witnesses (below) are a draft.
+License: GPL-3.0-or-later, since the package links c-toxcore in-process
+through nim-tuntox. Cartouche ships =wkbnode= as a separate program it
+starts and talks to over HTTP on 127.0.0.1, so Cartouche itself stays MIT.
 
 * The problem
 Cartouche currently depends on an archive server. The archive delivers
@@ -111,6 +113,72 @@ by their citations, then clock, then hash. A record that arrives late can only
 be covered by checkpoints written after it arrived, so it always lands after
 everything already final, and nothing already final moves.
 
+* Drawn witnesses
+Naming the witnesses in the genesis is right for the start, when no one
+but the founders has trust, but it ties finality to three machines and to
+the people who run them. Later the witnesses are drawn from the users, by a
+rule every peer computes alike, the way the ledger already draws reviewers.
+Each peer has to agree on who the witnesses are, so they cannot be "whoever
+is online" as each peer sees it: two peers would pick different sets and
+build different final orders.
+
+A user offers to witness with a record in their own feed. The offer stands
+while three things hold. The key is above the trust floor, so it was
+endorsed by people with trust and is not a fresh ORCID record. It holds a
+witness bond in coins, locked while it serves and some time after. And it
+has shown that it stays online: each checkpoint lists the offering keys its
+witness reached in the last minutes, and a key counts as available if the
+witnesses saw it in most checkpoints over the last period. Several keys
+under one ORCID iD count as one.
+
+Time is cut into periods of a week of final time. At the end of a period,
+the agreed state root at its boundary seeds a draw of seven witnesses from
+the available pool, uniform and without weights, and a record is final once
+five of the seven (two thirds) have checkpointed it. Nobody serves two
+periods in a row while the pool holds at least three times as many keys as
+seats. The draw needs no record of its own, since it follows from the final
+state. The handover does need one: the outgoing set's last checkpoints name
+the first checkpoint of the incoming set, and from there the incoming set
+orders the records. Records sent during a handover are not lost; they only
+wait.
+
+If five of the incoming seven have not checkpointed within a set time after
+the handover, the outgoing set stays on and the draw widens: those who did
+not show up are dropped and replaced by the next keys the same seed draws,
+as a review draw widens when reviewers do not answer. A key dropped this
+way leaves the pool for a while. If two widenings fail, the founding
+witnesses (later the council) order records until the next period.
+
+The quorum is two thirds rather than a majority because of what a
+dishonest set could do, and because a draw can land on more dishonest keys
+than their share of the pool. With seven seats, the chance that a draw gives
+a group holding a share f of the pool five seats or more is:
+
+| share of the pool | 3 seats, 2 needed | 7 seats, 4 needed | 7 seats, 5 needed |
+|-------------------+-------------------+-------------------+-------------------|
+|               10% |              2.8% |             0.27% |             0.02% |
+|               20% |             10.4% |              3.3% |             0.47% |
+|               33% |             25.5% |             16.8% |              4.3% |
+
+Even five of seven cannot forge or change anyone's feed. What they could do
+is delay records, order the records of their period to suit themselves, or
+attest ORCID checks falsely. A witness that signs two different checkpoint
+histories forks its own feed, and the fork proof spreads like any other:
+its checkpoints stop counting, its bond is forfeit, and it leaves the pool.
+For two conflicting histories to both reach five of seven, at least three
+witnesses must sign both, and each one of them is caught by its own fork.
+The weak point is the other way round: three of seven can refuse to
+checkpoint and stall finality, which a group with a fifth of the pool gets
+about one period in seven. They can only do so once, since the widening
+drops them.
+
+Open questions: the size of the bond, and the waiting time before a
+widening; whether available time should be measured by the witnesses (who
+could leave an honest key out of their lists) or by the key's own signed
+checkpoints of what it holds; and whether a key's trust should weight the
+draw. Weighting is stronger against fresh keys, but it hands the witness
+seats to the same few people who hold the most trust.
+
 * What each Cartouche keeps
 The ledger will grow large, so no Cartouche has to hold all of it. Each
 keeps:
@@ -191,6 +259,10 @@ archive client calls (=postRecord=, =sendMessage=, =storeFile=,
 4. Co-author rounds and preprints over the peer. Cartouche no longer needs
    an archive, and the first release goes to GitHub.
 5. Peer review over the peer, after the anonymity review.
+6. Drawn witnesses: offers, the bond, the availability lists in
+   checkpoints, the weekly draw, the handover and the widening. The
+   founding witnesses serve until the pool holds three times as many keys
+   as seats.
 
 * Decisions
 Taken on 2026-11-26. Three witnesses at the start, and a record is final
