@@ -27,8 +27,10 @@
 ##
 ## API, besides the archive's (`wkbarchive`):
 ##   GET /tox      this node's Tox ID, ledger key, DHT key and UDP port
+##   POST /quit    save and stop (Cartouche restarting it, say as a witness)
 ## /state adds "final" (final records), "unconfirmed" (not final yet),
-## "peers" (friends connected) and "witnessesOnline" / "witnesses".
+## "peers" (friends connected), "witnessesOnline" / "witnesses", and
+## "witness" (whether this node is one).
 ## GET /records gives the records the view applied (final ones first), so
 ## replaying them gives the node's ledger.
 
@@ -78,6 +80,7 @@ type
     lastProgress: string        ## records held / final, at the last checkpoint
     idle: int                   ## checkpoints since that changed
     verbose: bool
+    stopping: bool              ## POST /quit: save and stop
     unconfirmed: int
     seenHeads: Table[string, int]      ## for the cites of our next entry
     seenLoose: HashSet[string]
@@ -392,11 +395,17 @@ proc handle(n: Node; req: Request) {.async.} =
       j["peers"] = %n.peer.connectedCount
       j["witnessesOnline"] = %online
       j["witnesses"] = %n.net.witnesses.len
+      j["witness"] = %n.witness
       j["outbox"] = %n.outbox.len
       var entries = n.peer.ledger.loose.len
       for author in n.peer.ledger.feeds.keys: entries += n.peer.ledger.head(author)
       j["entries"] = %entries
       await req.jsonReply(Http200, j)
+    of "quit":
+      if req.reqMethod != HttpPost: await req.jsonReply(Http405, %*{"error": "POST /quit"})
+      else:
+        n.stopping = true                   # the loop saves and stops
+        await req.jsonReply(Http200, %*{"result": "stopping"})
     of "records":
       if req.reqMethod == HttpGet:
         # the records the view applied, in order: replaying them gives its ledger
@@ -520,6 +529,10 @@ proc loop(n: Node; parent: int) {.async.} =
     if n.witness: n.witnessStep()
     if n.outbox.len > 0 and epochTime() - n.lastMail > mailRetry: n.deliver()
     if epochTime() - n.lastSave > saveEvery: n.saveAll()
+    if n.stopping:
+      note "asked to stop; saving"
+      n.saveAll()
+      quit 0
     if not alive(parent):
       note "Cartouche has quit; saving and stopping"
       n.saveAll()

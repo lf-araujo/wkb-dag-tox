@@ -5,7 +5,11 @@
 ##              [--witnesses=3] [--quorum=2] [--supply=COINS-PER-FOUNDER]
 ##              [--draw=K/MIN] [--wkbnode=PATH]
 ##
-## Writes DIR/network.json and, for each witness, DIR/wN/ with its key
+## Writes DIR/network.json and, for each witness, DIR/wN.witness: the
+## witness in one file (its key, Tox identity and the network) for the
+## Cartouche that will run it (Witness for the network…, then choose the
+## file; keep it as safe as a password, and delete it once chosen). For a
+## machine without Cartouche there is also DIR/wN/ with its key
 ## (identity.json, owner-only: keep it as safe as a password), its Tox
 ## identity (node/tox.save), a copy of the network, run.sh, and a systemd
 ## user unit. Copy wN/ to the machine that will run it, with wkbnode, and
@@ -14,7 +18,7 @@
 ## them vouches for them); founders hold the genesis stake. Records become
 ## final while `--quorum` of the witnesses are online.
 
-import std/[json, os, osproc, parseopt, strutils]
+import std/[base64, json, os, osproc, parseopt, strutils]
 import wkbdag, wkbrecords, wkbidentity
 
 proc main() =
@@ -81,10 +85,17 @@ proc main() =
   let network = %*{"genesis": genesisRecord(g), "quorum": quorum, "witnesses": ws}
   writeFile(outDir / "network.json", network.pretty & "\n")
   for i in 1 .. witnesses:
-    copyFile(outDir / "network.json", outDir / "w" & $i / "network.json")
+    let dir = outDir / "w" & $i
+    copyFile(outDir / "network.json", dir / "network.json")
+    # the same witness as one file, for Cartouche (Witness for the network…)
+    let file = outDir / "w" & $i & ".witness"
+    writeFile(file, $(%*{"witness": i, "identity": parseFile(dir / "identity.json"),
+                         "tox": encode(readFile(dir / "node" / "tox.save")), "network": network}))
+    setFilePermissions(file, {fpUserRead, fpUserWrite})
   echo "network: ", outDir / "network.json", " (", witnesses, " witnesses, quorum ", quorum,
        ", ", founders.len, " founder(s))"
-  echo "each wN/ goes to ~/wkb-witness-wN on its machine, with wkbnode beside run.sh"
+  echo "on each machine, Cartouche > Witness for the network... > choose wN.witness"
+  echo "(or, with no Cartouche there, wN/ goes to ~/wkb-witness-wN with wkbnode beside run.sh)"
 
 when isMainModule:
   main()
