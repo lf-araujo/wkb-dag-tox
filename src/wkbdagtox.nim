@@ -84,6 +84,16 @@ proc hello(dp: DagPeer): tuple[key, sig: string] =
   (dp.id.keyId, dp.id.sign(helloText(dp.tox.publicKey)))
 
 proc toxId*(dp: DagPeer): string = dp.tox.address
+
+proc isFriend*(dp: DagPeer; toxId: string): bool =
+  ## Whether the peer behind this Tox ID (or public key) is a friend already.
+  let pk = toxId[0 ..< min(64, toxId.len)].toUpperAscii
+  for _, f in dp.friends:
+    if f.toxKey == pk: return true
+
+proc connectedCount*(dp: DagPeer): int =
+  for _, f in dp.friends:
+    if f.connected and f.keyId.len > 0: inc result
 proc keyId*(dp: DagPeer): string = dp.id.keyId
 
 proc friendKeys*(dp: DagPeer): seq[string] =
@@ -136,6 +146,10 @@ proc sendHeads(dp: DagPeer; n: uint32) =
 proc broadcastHeads(dp: DagPeer; skip = high(uint32)) =
   for n, f in dp.friends:
     if f.connected and n != skip: dp.sendHeads(n)
+
+proc announce*(dp: DagPeer) =
+  ## Tell every friend what we hold now (after writing to the feeds directly).
+  dp.broadcastHeads()
 
 proc scheduleLoose(dp: DagPeer; hash: string; skip = high(uint32)) =
   ## Pass a loose record on to every friend but `except`, each after its own
@@ -303,6 +317,9 @@ proc newDagPeer*(stateDir: string; id: Identity): DagPeer =
         dp.sendHeads(n)
   dp.tox.onLosslessPacket = proc(n: uint32; data: seq[byte]) {.gcsafe.} =
     {.cast(gcsafe).}: dp.receive(n, data)
+  for n in dp.tox.friends:                # friends kept in tox.save
+    try: dp.friends[n] = Friend(toxKey: dp.tox.friendPublicKey(n))
+    except ToxError: discard
   dp.load()
   dp
 
