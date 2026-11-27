@@ -151,8 +151,8 @@ witnesses (later the council) order records until the next period.
 
 The quorum is two thirds rather than a majority because of what a
 dishonest set could do, and because a draw can land on more dishonest keys
-than their share of the pool. With seven seats, the chance that a draw gives
-a group holding a share f of the pool five seats or more is:
+than their share of the pool. The chance that one draw gives a group holding
+a share of the pool the seats it needs to finalize on its own:
 
 | share of the pool | 3 seats, 2 needed | 7 seats, 4 needed | 7 seats, 5 needed |
 |-------------------+-------------------+-------------------+-------------------|
