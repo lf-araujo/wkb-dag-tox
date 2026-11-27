@@ -26,7 +26,7 @@
 ##                "witnesses": [{"key": "ed25519:…", "tox": "<Tox ID>"}, …]}
 ##
 ## API, besides the archive's (`wkbarchive`):
-##   GET /tox      this node's Tox ID, DHT key and UDP port
+##   GET /tox      this node's Tox ID, ledger key, DHT key and UDP port
 ## /state adds "final" (final records), "unconfirmed" (not final yet),
 ## "peers" (friends connected) and "witnessesOnline" / "witnesses".
 ## GET /records gives the records the view applied (final ones first), so
@@ -380,7 +380,7 @@ proc handle(n: Node; req: Request) {.async.} =
     n.refresh()
     case parts[0]
     of "tox":
-      await req.jsonReply(Http200, %*{"id": n.peer.toxId, "dht": n.peer.tox.dhtId,
+      await req.jsonReply(Http200, %*{"id": n.peer.toxId, "key": n.id.keyId, "dht": n.peer.tox.dhtId,
                                       "port": int(n.peer.tox.udpPort)})
     of "state":
       var j = n.view.stateJson(n.final.len, n.stateRootOf)
@@ -588,6 +588,7 @@ proc main() =
   for h, _ in n.peer.ledger.loose: n.seenLoose.incl h
   note "node " & id.keyId & (if witness: " (witness)" else: "") & ", Tox " & n.peer.toxId
   note "on http://127.0.0.1:" & $port & ", " & $n.final.len & " final records"
+  writeFile(dir / "port", $port & "\n")    # where a Cartouche finds a node already running
   asyncCheck n.loop(parent)
   let server = newAsyncHttpServer(maxBody = maxBodyBytes)
   proc cb(req: Request): Future[void] {.gcsafe.} =
