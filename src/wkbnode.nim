@@ -333,7 +333,7 @@ proc witnessStep(n: Node) =
   let attested = n.attested
   for it in n.items[n.final.len .. ^1]:
     let t = it.record{"t"}.getStr
-    if t in [rkPaper, rkRevision]:
+    if t in [rkPaper, rkRevision, rkResubmission]:
       for doi in it.record.referenceDois:
         if not n.view.genesisDoi.hasKey(doi) and ("doi:" & doi) notin n.checking:
           n.checking.incl "doi:" & doi
