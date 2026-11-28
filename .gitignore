@@ -1,2 +1,3 @@
 build/
 tests/test_tox
+tests/test_procs
