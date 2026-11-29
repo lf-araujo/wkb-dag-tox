@@ -4,7 +4,7 @@
 ##   newnetwork --out=DIR --orcid=WITNESS-ORCID --founders=KEY|IDENTITY.json,...
 ##              [--witnesses=3] [--quorum=2] [--supply=COINS-PER-FOUNDER]
 ##              [--draw=K/MIN] [--funders=KEY|IDENTITY.json,...] [--allocation=COINS]
-##              [--wkbnode=PATH]
+##              [--trust-floor=PPM] [--wkbnode=PATH]
 ##
 ## Writes DIR/network.json and, for each witness, DIR/wN.witness: the
 ## witness in one file (its key, Tox identity and the network) for the
@@ -18,7 +18,9 @@
 ## run.sh). The witnesses' keys are declared under `--orcid` (whoever runs
 ## them vouches for them); founders hold the genesis stake; funders control
 ## the treasury (preprint fees; `--allocation` coins to start). Records become
-## final while `--quorum` of the witnesses are online.
+## final while `--quorum` of the witnesses are online. `--trust-floor`: the
+## least trust (in millionths of all of it) a reviewer needs to be drawn;
+## with a floor, reviewers need endorsements reaching back to the founders.
 
 import std/[base64, json, os, osproc, parseopt, strutils]
 import wkbdag, wkbrecords, wkbidentity
@@ -31,6 +33,7 @@ proc main() =
   var quorum = 2
   var supply = 100
   var drawSize, drawMin = 0
+  var floorPpm = 0
   for kind, key, val in getopt():
     case key
     of "out": outDir = val
@@ -54,6 +57,7 @@ proc main() =
       drawSize = parseInt(p[0])
       drawMin = if p.len > 1: parseInt(p[1]) else: drawSize
     of "wkbnode": wkbnode = val
+    of "trust-floor": floorPpm = parseInt(val)
     else: quit "unknown option: " & key
   if outDir.len == 0 or orcid.len == 0 or founders.len == 0:
     quit "newnetwork --out=DIR --orcid=WITNESS-ORCID --founders=KEY|IDENTITY.json,..."
@@ -91,6 +95,7 @@ proc main() =
   if drawSize > 0:
     g.drawSize = drawSize
     g.drawMin = drawMin
+  if floorPpm > 0: g.trustFloor = trustUnit div 1_000_000 * floorPpm
   let network = %*{"genesis": genesisRecord(g), "quorum": quorum, "witnesses": ws}
   writeFile(outDir / "network.json", network.pretty & "\n")
   for i in 1 .. witnesses:
@@ -102,7 +107,8 @@ proc main() =
                          "tox": encode(readFile(dir / "node" / "tox.save")), "network": network}))
     setFilePermissions(file, {fpUserRead, fpUserWrite})
   echo "network: ", outDir / "network.json", " (", witnesses, " witnesses, quorum ", quorum,
-       ", ", founders.len, " founder(s), ", funders.len, " funder(s))"
+       ", ", founders.len, " founder(s), ", funders.len, " funder(s)",
+       (if floorPpm > 0: ", trust floor " & $floorPpm & " ppm" else: ""), ")"
   echo "on each machine, Cartouche > Witness for the network... > choose wN.witness"
   echo "(or, with no Cartouche there, wN/ goes to ~/wkb-witness-wN with wkbnode beside run.sh)"
 
