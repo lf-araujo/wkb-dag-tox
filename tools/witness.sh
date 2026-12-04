@@ -12,6 +12,19 @@
 #   tools/witness.sh update                 every witness here gets the current
 #                                           wkbnode and is restarted, one at a time
 #   tools/witness.sh status                 every witness on this machine
+#   tools/witness.sh witnesses              the network's witness set now: who is
+#                                           absent (7 days silent while the others
+#                                           checkpoint), the changes so far
+#   tools/witness.sh replace OLD NEW TOX [REASON]
+#                                           every witness running here writes the
+#                                           change: OLD out, NEW (key) in, TOX its
+#                                           Tox ID; final once two of three wrote it
+#   tools/witness.sh fallback OLD NEW TOX [REASON]
+#                                           the funders' fallback, from your own
+#                                           Cartouche's node: only after 30 days
+#                                           with no quorum of witnesses
+#   tools/witness.sh whoami                 this machine's Cartouche key and Tox ID:
+#                                           what a newcomer sends to be made a witness
 #
 # A witness must never run in two places at once (two copies would sign two
 # histories with one key): install refuses one that already answers here, and
@@ -23,6 +36,7 @@ DEST_ROOT=${WKB_WITNESS_DIR:-$HOME_DIR/.local/share/wkb-witness}
 UNITS=$HOME_DIR/.config/systemd/user
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 CARTOUCHE_WITNESS=${XDG_DATA_HOME:-$HOME_DIR/.local/share}/cartouche/witness
+CARTOUCHE_NODE=${XDG_DATA_HOME:-$HOME_DIR/.local/share}/cartouche/node
 
 die() { echo "witness: $*" >&2; exit 1; }
 port_of() { sed -n 's/.*--port=\([0-9]*\).*/\1/p' "$1/run.sh" | head -1; }
@@ -114,6 +128,47 @@ update)
     fi
   done
   ;;
+witnesses)
+  for d in "$DEST_ROOT"/w*; do
+    port=$(port_of "$d")
+    curl -s -m 3 "http://127.0.0.1:$port/witnesses" | python3 -c "
+import json, sys, time
+j = json.load(sys.stdin)
+for w in j['witnesses']:
+    print(w['key'], ' absent' if w['absent'] else '', ' online' if w['online'] else '')
+for c in j['changes']:
+    print('changed', time.strftime('%Y-%m-%d', time.localtime(c['at'])), c['out'][:20] + '... ->', c['in'][:20] + '...',
+          '(the funders)' if c['byFunders'] else '', c['reason'])" && exit 0
+  done
+  die "no witness answers here"
+  ;;
+replace|fallback)
+  [ -n "$4" ] || die "$1 OLD_KEY NEW_KEY NEW_TOX_ID [REASON]"
+  body=$(python3 -c "import json, sys; print(json.dumps({'out': sys.argv[1], 'in': sys.argv[2], 'tox': sys.argv[3], 'reason': sys.argv[4], 'fallback': sys.argv[5] == 'fallback'}))" "$2" "$3" "$4" "${5:-}" "$1")
+  if [ "$1" = fallback ]; then
+    port=$(cat "$CARTOUCHE_NODE/port" 2>/dev/null) || die "no Cartouche node here (open Cartouche)"
+    curl -s -m 10 -H 'Content-Type: application/json' -d "$body" "http://127.0.0.1:$port/witnesses"; echo
+    exit 0
+  fi
+  n=0
+  for d in "$DEST_ROOT"/w*; do
+    [ -d "$d" ] || continue
+    port=$(port_of "$d")
+    answers "$port" || continue
+    echo "$(basename "$d"): $(curl -s -m 10 -H 'Content-Type: application/json' -d "$body" "http://127.0.0.1:$port/witnesses")"
+    n=$((n + 1))
+  done
+  [ $n -gt 0 ] || die "no witness runs here"
+  echo "witness: final once two of the three have written it (tools/witness.sh witnesses)"
+  ;;
+whoami)
+  port=$(cat "$CARTOUCHE_NODE/port" 2>/dev/null) || die "no Cartouche node here (open Cartouche)"
+  curl -s -m 3 "http://127.0.0.1:$port/tox" | python3 -c "
+import json, sys
+j = json.load(sys.stdin)
+print('key ', j['key'])
+print('tox ', j['id'])"
+  ;;
 status)
   found=0
   for d in "$DEST_ROOT"/w*; do
@@ -130,7 +185,7 @@ status)
   [ $found = 1 ] || echo "no witness installed here ($DEST_ROOT)"
   ;;
 *)
-  sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
   ;;
 esac

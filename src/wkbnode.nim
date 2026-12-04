@@ -34,7 +34,7 @@
 ## GET /records gives the records the view applied (final ones first), so
 ## replaying them gives the node's ledger.
 
-import std/[asynchttpserver, asyncdispatch, base64, json, os, parseopt, sets,
+import std/[asynchttpserver, asyncdispatch, base64, json, os, parseopt, sequtils, sets,
             strutils, tables, times, uri, algorithm]
 import wkbdag, wkbrecords, wkbidentity, wkbfeeds, wkbstate, wkbqueries, wkbchecks
 import tuntox/tox, wkbdagtox
@@ -65,7 +65,11 @@ type
     id: Identity
     net: Network
     dir: string
-    witness: bool
+    witness: bool               ## our key is in the current witness set: we checkpoint
+    current: seq[string]        ## the witness set now (the network's, changed in place)
+    changes: seq[WitnessChange]
+    absent: seq[string]         ## current witnesses silent 7 days while the others went on
+    witnessTox: Table[string, string]   ## witness key -> Tox ID (network.json, then changes)
     orcidApi: string
     fingerprint: string         ## what the view was built from
     final: seq[FinalItem]
@@ -113,6 +117,21 @@ proc fingerprintOf(n: Node): string =
   parts.add "forks:" & $n.peer.ledger.forks.len
   parts.join(",")
 
+proc followWitnesses(n: Node) =
+  ## The witness set changed (or is first known): befriend every current
+  ## witness, and witness ourselves exactly while our key is one of them.
+  for i, w in n.net.witnesses:
+    if n.net.witnessTox[i].len > 0: n.witnessTox[w] = n.net.witnessTox[i]
+  for c in n.changes: n.witnessTox[c.inKey] = c.tox
+  for w in n.current:
+    let tox = n.witnessTox.getOrDefault(w)
+    if w != n.id.keyId and tox.len > 0 and not n.peer.isFriend(tox): n.peer.addFriend(tox)
+  let now = n.id.keyId in n.current
+  if now != n.witness:
+    n.witness = now
+    note(if now: "our key is now one of the network's witnesses: witnessing"
+         else: "our key is no longer one of the network's witnesses: stopped witnessing")
+
 proc refresh(n: Node) =
   ## Rebuild the view if the feeds changed since it was built.
   let fp = n.fingerprintOf
@@ -125,7 +144,13 @@ proc refresh(n: Node) =
            $n.final.len & " final, " & $n.unconfirmed & " unconfirmed)"
   let w = n.net.witnesses
   let q = n.net.quorum
-  n.final = n.peer.ledger.finalItems(w, q)
+  let fv = n.peer.ledger.finalView(w, q)
+  n.final = fv.items
+  n.absent = n.peer.ledger.absentWitnesses(fv)
+  if fv.witnesses != n.current or fv.changes.len != n.changes.len:
+    n.current = fv.witnesses
+    n.changes = fv.changes
+    n.followWitnesses()
   n.finalLedger = replayFinal(n.net.genesis, n.final, w, q).ledger
   var placed: HashSet[string]
   for it in n.final: placed.incl it.hash
@@ -162,14 +187,15 @@ proc refresh(n: Node) =
     let e = left[pick]
     left.delete pick
     done.incl e.hashOf
-    pending.add FinalItem(record: e.body, author: e.author, hash: e.hashOf, at: e.at)
+    pending.add FinalItem(record: e.body, author: e.author, hash: e.hashOf, at: e.at,
+                          witnesses: n.current)
   let clock = int64(epochTime())
   var looseHashes: seq[string]
   for h, _ in n.peer.ledger.loose:
     if h notin placed: looseHashes.add h
   looseHashes.sort
   for h in looseHashes:
-    pending.add FinalItem(record: n.peer.ledger.loose[h], hash: h, at: clock)
+    pending.add FinalItem(record: n.peer.ledger.loose[h], hash: h, at: clock, witnesses: n.current)
   n.unconfirmed = pending.len
   n.items = n.final & pending
   let (view, _, applied) = replayFinalLog(n.net.genesis, n.items, w, q)
@@ -388,19 +414,62 @@ proc handle(n: Node; req: Request) {.async.} =
     of "state":
       var j = n.view.stateJson(n.final.len, n.stateRootOf)
       var online = 0
-      for w in n.net.witnesses:
-        if n.peer.connectedTo(w): inc online
+      for w in n.current:
+        if w != n.id.keyId and n.peer.connectedTo(w): inc online
       j["final"] = %n.final.len
       j["unconfirmed"] = %n.unconfirmed
       j["peers"] = %n.peer.connectedCount
       j["witnessesOnline"] = %online
-      j["witnesses"] = %n.net.witnesses.len
+      j["witnesses"] = %n.current.len
       j["witness"] = %n.witness
+      j["absentWitnesses"] = %n.absent.len
       j["outbox"] = %n.outbox.len
       var entries = n.peer.ledger.loose.len
       for author in n.peer.ledger.feeds.keys: entries += n.peer.ledger.head(author)
       j["entries"] = %entries
       await req.jsonReply(Http200, j)
+    of "witnesses":
+      # GET: the current set, who is absent, the changes so far.
+      # POST {"out", "in", "tox", "reason"}: this witness writes the change
+      # (two of three make it); a funder adds "fallback": true after 30 days
+      # without a quorum (it cites the last counted checkpoint).
+      if req.reqMethod == HttpGet:
+        let fv = n.peer.ledger.finalView(n.net.witnesses, n.net.quorum)
+        var ws = newJArray()
+        for w in n.current:
+          ws.add %*{"key": w, "tox": n.witnessTox.getOrDefault(w), "absent": w in n.absent,
+                    "online": w == n.id.keyId or n.peer.connectedTo(w)}
+        var cs = newJArray()
+        for c in n.changes:
+          cs.add %*{"out": c.outKey, "in": c.inKey, "tox": c.tox, "reason": c.reason,
+                    "signers": c.signers, "byFunders": c.byFunders, "at": c.at}
+        await req.jsonReply(Http200, %*{"witnesses": ws, "changes": cs, "quorum": n.net.quorum,
+          "lastCheckpointAt": fv.lastAt, "me": n.id.keyId, "witness": n.witness})
+        return
+      if req.reqMethod != HttpPost:
+        await req.errorReply(Http405, "GET or POST"); return
+      let b = parseJson(req.body)
+      let (o, i, tox) = (b{"out"}.getStr, b{"in"}.getStr, b{"tox"}.getStr)
+      if o notin n.current:
+        await req.errorReply(Http400, o & " is not a current witness"); return
+      if i in n.current or not i.isKeyId or tox.len == 0:
+        await req.errorReply(Http400, "the incoming witness needs a new key (ed25519:…) and its Tox ID"); return
+      if b{"fallback"}.getBool:
+        if n.id.keyId notin n.peer.ledger.funders:
+          await req.errorReply(Http403, "only a funder may use the fallback"); return
+        let fv = n.peer.ledger.finalView(n.net.witnesses, n.net.quorum)
+        if int64(epochTime()) < fv.lastAt + fallbackAfter:
+          await req.errorReply(Http409, "the witnesses checkpointed within the last 30 days: " &
+                               "a quorum of them must write the change"); return
+        let e = n.peer.write(witnessChangeBody(o, i, tox, b{"reason"}.getStr), @[fv.lastCheckpoint])
+        n.refresh()
+        await req.jsonReply(Http200, %*{"entry": e.hashOf, "fallback": true})
+        return
+      if not n.witness:
+        await req.errorReply(Http403, "this node is not a current witness"); return
+      let e = n.writeOwn(witnessChangeBody(o, i, tox, b{"reason"}.getStr))
+      await req.jsonReply(Http200, %*{"entry": e.hashOf,
+        "note": "final once a quorum of the witnesses have written the same change"})
     of "quit":
       if req.reqMethod != HttpPost: await req.jsonReply(Http405, %*{"error": "POST /quit"})
       else:
@@ -580,26 +649,26 @@ proc main() =
   if identityPath.len == 0 or networkPath.len == 0:
     quit "wkbnode needs --identity and --network"
   let id = loadIdentity(identityPath)
-  let n = Node(id: id, net: loadNetwork(networkPath), dir: dir, witness: witness,
+  let n = Node(id: id, net: loadNetwork(networkPath), dir: dir,
                orcidApi: orcidApi, checkpointEvery: every,
                verbose: verbose)
-  if n.witness and id.keyId notin n.net.witnesses:
-    quit "this key is not one of the network's witnesses"
   n.peer = newDagPeer(dir, id)
+  # the genesis funders: the witnesses' fallback (finalView reads them)
+  n.peer.ledger.funders = n.net.genesis{"funders"}.getElems.mapIt(it.getStr)
+  n.peer.ledger.funderQuorum = n.net.genesis{"funderQuorum"}.getInt
   n.peer.onDirect = proc(fromKey: string; payload: JsonNode) = n.received(fromKey, payload)
   for b in bootstraps:
     let p = b.split(':')
     if p.len == 3: n.peer.tox.bootstrap(p[0], uint16(parseInt(p[1])), p[2])
   if public: n.peer.bootstrapPublic()
-  for i, w in n.net.witnesses:
-    if w != id.keyId and n.net.witnessTox[i].len > 0 and not n.peer.isFriend(n.net.witnessTox[i]):
-      n.peer.addFriend(n.net.witnessTox[i])
   n.loadOutbox()
-  n.refresh()
+  n.refresh()            # finds the witness set, befriends it, and whether we are one
+  if witness and not n.witness:
+    note "this key is not (or no longer) one of the network's witnesses: running as an ordinary node"
   # we have seen what we held before this start
   for author in n.peer.ledger.feeds.keys: n.seenHeads[author] = n.peer.ledger.head(author)
   for h, _ in n.peer.ledger.loose: n.seenLoose.incl h
-  note "node " & id.keyId & (if witness: " (witness)" else: "") & ", Tox " & n.peer.toxId
+  note "node " & id.keyId & (if n.witness: " (witness)" else: "") & ", Tox " & n.peer.toxId
   note "on http://127.0.0.1:" & $port & ", " & $n.final.len & " final records"
   writeFile(dir / "port", $port & "\n")    # where a Cartouche finds a node already running
   asyncCheck n.loop(parent)
