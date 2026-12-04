@@ -8,8 +8,15 @@
 import std/os
 
 let home = getEnv("HOME")
-let packages = getEnv("WKB_PACKAGES", home & "/Documents/OneDrive/Coding/wkb-packages")
-let tuntox = getEnv("WKB_TUNTOX_DIR", home & "/Documents/OneDrive/Coding/nim-tuntox")
+proc firstDir(dirs: varargs[string]): string =
+  ## The first that exists (the clones moved to the Desktop on 2026-12-01).
+  for d in dirs:
+    if dirExists(d): return d
+  dirs[^1]
+let packages = getEnv("WKB_PACKAGES", firstDir(home & "/Desktop/wkb-packages",
+                                               home & "/Documents/OneDrive/Coding/wkb-packages"))
+let tuntox = getEnv("WKB_TUNTOX_DIR", firstDir(home & "/Desktop/nim-tuntox",
+                                               home & "/Documents/OneDrive/Coding/nim-tuntox"))
 let prefix = getEnv("TOX_PREFIX", home & "/.local")
 
 switch("path", packages & "/wkb-dag-ledger/src")
