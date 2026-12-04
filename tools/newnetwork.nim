@@ -85,9 +85,12 @@ proc main() =
       "cd \"$(dirname \"$0\")\"\nexec ./wkbnode --identity=identity.json --network=network.json " &
       "--dir=node --port=" & $(8470 + i) & " --witness\n")
     setFilePermissions(dir / "run.sh", {fpUserRead, fpUserWrite, fpUserExec})
-    writeFile(dir / "wkbnode-witness.service",
-      "[Unit]\nDescription=wkb DAG witness " & $i & "\nAfter=network-online.target\n\n" &
-      "[Service]\nWorkingDirectory=%h/wkb-witness-w" & $i & "\nExecStart=%h/wkb-witness-w" & $i &
+    # tools/witness.sh installs it as this service (one per witness, so several
+    # can run on one machine)
+    writeFile(dir / "wkbnode-witness-w" & $i & ".service",
+      "[Unit]\nDescription=wkb DAG witness w" & $i & "\nAfter=network-online.target\n\n" &
+      "[Service]\nWorkingDirectory=%h/.local/share/wkb-witness/w" & $i &
+      "\nExecStart=%h/.local/share/wkb-witness/w" & $i &
       "/run.sh\nRestart=always\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n")
   var g = newLedger(supply * founders.len, founders, funders, allocation)
   g.requireSignatures = true
@@ -110,7 +113,7 @@ proc main() =
        ", ", founders.len, " founder(s), ", funders.len, " funder(s)",
        (if floorPpm > 0: ", trust floor " & $floorPpm & " ppm" else: ""), ")"
   echo "on each machine, Cartouche > Witness for the network... > choose wN.witness"
-  echo "(or, with no Cartouche there, wN/ goes to ~/wkb-witness-wN with wkbnode beside run.sh)"
+  echo "(or, with no Cartouche there: tools/witness.sh install wN DIR/wN)"
 
 when isMainModule:
   main()
