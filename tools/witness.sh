@@ -147,6 +147,7 @@ replace|fallback)
   body=$(python3 -c "import json, sys; print(json.dumps({'out': sys.argv[1], 'in': sys.argv[2], 'tox': sys.argv[3], 'reason': sys.argv[4], 'fallback': sys.argv[5] == 'fallback'}))" "$2" "$3" "$4" "${5:-}" "$1")
   if [ "$1" = fallback ]; then
     port=$(cat "$CARTOUCHE_NODE/port" 2>/dev/null) || die "no Cartouche node here (open Cartouche)"
+    answers "$port" || die "Cartouche's node is not running: open Cartouche, then try again"
     curl -s -m 10 -H 'Content-Type: application/json' -d "$body" "http://127.0.0.1:$port/witnesses"; echo
     exit 0
   fi
@@ -163,6 +164,7 @@ replace|fallback)
   ;;
 whoami)
   port=$(cat "$CARTOUCHE_NODE/port" 2>/dev/null) || die "no Cartouche node here (open Cartouche)"
+  answers "$port" || die "Cartouche's node is not running: open Cartouche, then try again"
   curl -s -m 3 "http://127.0.0.1:$port/tox" | python3 -c "
 import json, sys
 j = json.load(sys.stdin)
